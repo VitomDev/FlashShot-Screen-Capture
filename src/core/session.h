@@ -124,6 +124,7 @@ private:
     void MarkAllDirty();
     void SetLayoutChanged() { layoutChanged_ = true; }
     RECT ClampSelection(RECT rect) const;
+    void RestoreSelection();  // After a new region was started and given up
     Annotation NewAnnotation(Kind kind, Vec point) const;
     void ApplyStyle(const std::function<void(Annotation&)>& change, const std::function<void(ToolStyle&)>& changeStyle);
     void Remeasure(Annotation& annotation) const;
@@ -151,6 +152,7 @@ private:
     RECT startSelection_{};
     int handle_ = -1;
     bool copyOnRelease_ = false;
+    bool reselecting_ = false;  // The NewSelection drag replaces an existing region
 
     Box dirty_{};
     bool layoutChanged_ = false;

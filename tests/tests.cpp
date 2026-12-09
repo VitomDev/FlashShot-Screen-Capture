@@ -336,6 +336,35 @@ TEST(EndpointsOfArrowsCanBeEdited) {
     CHECK(session.annotations()[0].points[1] == (Vec{350, 260}));
 }
 
+TEST(DraggingFromOutsidePicksTheRegionAgain) {
+    Session session = SessionWithRegion();
+    session.SetTool(Tool::Rectangle);
+    Drag(session, {200, 200}, {300, 300});
+    CHECK(session.annotations().size() == 1);
+
+    // A plain click in the dimmed area keeps the region.
+    session.PointerDown({700, 600}, {}, kTolerance);
+    session.PointerUp({700, 600}, {});
+    CHECK(session.HasSelection());
+    CHECK(SameRect(session.selection(), {100, 100, 600, 500}));
+
+    // Escape during the drag brings the old region back.
+    session.PointerDown({700, 600}, {}, kTolerance);
+    session.PointerMove({800, 700}, {});
+    CHECK(!session.HasSelection());
+    CHECK(session.CancelGesture());
+    CHECK(SameRect(session.selection(), {100, 100, 600, 500}));
+    CHECK(session.annotations().size() == 1);
+
+    CHECK(Drag(session, {650, 550}, {899, 749}) == Session::Release::SelectionMade);
+    CHECK(session.HasSelection());
+    CHECK(SameRect(session.selection(), {650, 550, 900, 750}));
+    // The new region starts clean.
+    CHECK(session.annotations().empty());
+    CHECK(!session.CanUndo());
+    CHECK(session.nextNumber() == 1);
+}
+
 TEST(EscapeRevertsTheGestureInProgress) {
     Session session = SessionWithRegion();
     session.SetTool(Tool::Rectangle);

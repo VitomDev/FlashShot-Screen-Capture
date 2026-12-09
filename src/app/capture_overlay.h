@@ -54,9 +54,9 @@ private:
     void AfterChange();
 
     // Input
-    void OnPointerDown(POINT point, WPARAM keys, bool doubleClick);
-    void OnPointerMove(POINT point, WPARAM keys);
-    void OnPointerUp(POINT point, WPARAM keys);
+    void OnPointerDown(POINT point, bool doubleClick);
+    void OnPointerMove(POINT point);
+    void OnPointerUp(POINT point);
     bool OnKey(UINT key);
     void UpdateHot(POINT point);
     HCURSOR CursorAt(POINT point) const;
@@ -79,6 +79,13 @@ private:
     void ShowMessage(const std::wstring& text);
     void Close(CaptureResult::Kind kind, const std::filesystem::path& file = {});
 
+    // Over a full-screen app the overlay stays passive: it never takes the
+    // focus, so a game is not minimized, and its keys come from a keyboard hook.
+    void Activate();  // Leaves the passive mode, for typing and dialogs
+    void StartKeyboardHook();
+    void StopKeyboardHook();
+    static LRESULT CALLBACK KeyboardHookProc(int code, WPARAM wParam, LPARAM lParam);
+
     HINSTANCE instance_;
     HWND host_;
     HWND window_ = nullptr;
@@ -99,6 +106,8 @@ private:
     int pressedButton_ = -1;
     bool exporting_ = false;
     bool closing_ = false;
+    bool passive_ = false;
+    bool inMenu_ = false;
     CaptureResult result_;
     size_t tooltipCount_ = 0;
 

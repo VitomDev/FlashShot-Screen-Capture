@@ -58,8 +58,8 @@ bool SetClipboardImage(HWND owner, const BgraImage& image) {
         if (pngMemory) GlobalFree(pngMemory);
         return false;
     }
-    EmptyClipboard();
-    const bool stored = SetClipboardData(CF_DIB, dib) != nullptr;
+    // Without emptying it first the clipboard would keep the old owner's data.
+    const bool stored = EmptyClipboard() && SetClipboardData(CF_DIB, dib) != nullptr;
     if (!stored) GlobalFree(dib);
     if (pngMemory && !SetClipboardData(RegisterClipboardFormatW(L"PNG"), pngMemory)) GlobalFree(pngMemory);
     CloseClipboard();

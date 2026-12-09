@@ -32,6 +32,43 @@ constexpr int kBorder = 2;
 
 enum MenuCommand { kMenuBase = 100 };
 
+// A key taken by the keyboard hook while the overlay is passive; wParam is the key.
+constexpr UINT WM_APP_PASSIVE_KEY = WM_APP + 22;
+
+// There is one overlay, and so one hook, at most.
+HHOOK keyboardHook = nullptr;
+HWND keyboardHookTarget = nullptr;
+
+// A full-screen app in front, usually a game, minimizes itself when another
+// window takes the focus. Not when it holds the pointer in one spot, though:
+// picking a region needs the pointer, so the overlay has to take over then.
+bool FullScreenAppInFront() {
+    HWND front = GetForegroundWindow();
+    if (!front || front == GetShellWindow() || !IsWindowVisible(front)) return false;
+    DWORD process = 0;
+    GetWindowThreadProcessId(front, &process);
+    if (process == GetCurrentProcessId()) return false;
+    wchar_t className[32] = {};
+    GetClassNameW(front, className, 32);
+    if (wcscmp(className, L"WorkerW") == 0 || wcscmp(className, L"Progman") == 0) return false;  // The desktop
+
+    MONITORINFO monitor{sizeof(monitor)};
+    RECT window, clip;
+    if (!GetWindowRect(front, &window) || !GetMonitorInfoW(MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
+    const RECT& screen = monitor.rcMonitor;
+    if (window.left > screen.left || window.top > screen.top || window.right < screen.right || window.bottom < screen.bottom) return false;
+    if (GetClipCursor(&clip) && (clip.right - clip.left < screen.right - screen.left || clip.bottom - clip.top < screen.bottom - screen.top)) {
+        return false;
+    }
+    return true;
+}
+
+// The keys the overlay uses; anything else stays with the app in front.
+bool IsOverlayKey(DWORD key) {
+    return key == VK_ESCAPE || key == VK_DELETE || (key >= VK_LEFT && key <= VK_DOWN) || (key >= 'A' && key <= 'Z') ||
+           (key >= '0' && key <= '9');
+}
+
 Gdiplus::Color ToColor(COLORREF color, BYTE alpha = 255) {
     return Gdiplus::Color(alpha, GetRValue(color), GetGValue(color), GetBValue(color));
 }
@@ -73,7 +110,51 @@ std::tm LocalNow() {
     return local;
 }
 
-bool Down(int key) { return GetKeyState(key) < 0; }
+// The real state of the key: a passive overlay gets no keyboard messages.
+bool Down(int key) { return GetAsyncKeyState(key) < 0; }
+
+// Closing the overlay hands the keyboard back to the app behind it while the
+// key that closed it may still be held. Its auto-repeat would then reach that
+// app: a held Ctrl+C makes it copy its own selection over the capture, and
+// Ctrl+S makes it save. So the keys held at that moment are swallowed until
+// they are released. This outlives the overlay, hence the globals.
+constexpr UINT kReleaseGuardMilliseconds = 3000;
+HHOOK releaseGuardHook = nullptr;
+UINT_PTR releaseGuardTimer = 0;
+bool releaseGuardHeld[256] = {};
+
+void StopReleaseGuard() {
+    if (releaseGuardHook) UnhookWindowsHookEx(releaseGuardHook);
+    if (releaseGuardTimer) KillTimer(nullptr, releaseGuardTimer);
+    releaseGuardHook = nullptr;
+    releaseGuardTimer = 0;
+    std::fill(std::begin(releaseGuardHeld), std::end(releaseGuardHeld), false);
+}
+
+LRESULT CALLBACK ReleaseGuardProc(int code, WPARAM wParam, LPARAM lParam) {
+    if (code == HC_ACTION) {
+        const auto& key = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+        if (key.vkCode < 256 && releaseGuardHeld[key.vkCode]) {
+            if ((key.flags & LLKHF_UP) == 0) return 1;
+            releaseGuardHeld[key.vkCode] = false;  // Released: the next press is a new one
+        }
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+
+void GuardHeldKeys() {
+    StopReleaseGuard();
+    bool any = false;
+    for (DWORD key = 0; key < 256; ++key) {
+        releaseGuardHeld[key] = IsOverlayKey(key) && Down(static_cast<int>(key));
+        any = any || releaseGuardHeld[key];
+    }
+    if (!any) return;
+    releaseGuardHook = SetWindowsHookExW(WH_KEYBOARD_LL, ReleaseGuardProc, GetModuleHandleW(nullptr), 0);
+    releaseGuardTimer = SetTimer(nullptr, 0, kReleaseGuardMilliseconds, [](HWND, UINT, UINT_PTR, DWORD) { StopReleaseGuard(); });
+}
+
+Modifiers HeldModifiers() { return {Down(VK_SHIFT), Down(VK_CONTROL)}; }
 
 }  // namespace
 
@@ -86,6 +167,7 @@ CaptureOverlay::CaptureOverlay(HINSTANCE instance, HWND host, std::unique_ptr<Sc
       session_(snapshot_->width(), snapshot_->height(), settings.styles, MeasureTextExtent) {}
 
 CaptureOverlay::~CaptureOverlay() {
+    StopKeyboardHook();
     DestroyTextEditor();
     if (tooltip_) DestroyWindow(tooltip_);
     if (window_) DestroyWindow(window_);
@@ -107,7 +189,8 @@ bool CaptureOverlay::Show() {
     if (!dimmed_) return false;
 
     const RECT& bounds = snapshot_->bounds();
-    window_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, kClassName, L"FlashShot capture", WS_POPUP | WS_CLIPCHILDREN,
+    passive_ = FullScreenAppInFront();
+    window_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | (passive_ ? WS_EX_NOACTIVATE : 0), kClassName, L"FlashShot capture", WS_POPUP | WS_CLIPCHILDREN,
                               bounds.left, bounds.top, snapshot_->width(), snapshot_->height(), nullptr, nullptr, instance_, this);
     if (!window_) return false;
     tooltip_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP, 0, 0, 0, 0,
@@ -120,11 +203,55 @@ bool CaptureOverlay::Show() {
         return p;
     }();
     uiDpi_ = MonitorAt(monitors_, {cursor.x - bounds.left, cursor.y - bounds.top}).dpi;
+    if (passive_) {
+        ShowWindow(window_, SW_SHOWNOACTIVATE);
+        UpdateWindow(window_);
+        StartKeyboardHook();
+        return true;
+    }
     ShowWindow(window_, SW_SHOW);
     UpdateWindow(window_);
     SetForegroundWindow(window_);
     SetFocus(window_);
     return true;
+}
+
+// --- Passive mode -------------------------------------------------------------------
+
+void CaptureOverlay::Activate() {
+    if (!passive_) return;
+    passive_ = false;
+    StopKeyboardHook();
+    SetWindowLongPtrW(window_, GWL_EXSTYLE, GetWindowLongPtrW(window_, GWL_EXSTYLE) & ~WS_EX_NOACTIVATE);
+    SetForegroundWindow(window_);
+    SetFocus(window_);
+}
+
+void CaptureOverlay::StartKeyboardHook() {
+    keyboardHookTarget = window_;
+    keyboardHook = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHookProc, instance_, 0);
+    // Without the hook the overlay would be deaf to Escape: take the focus after all.
+    if (!keyboardHook) Activate();
+}
+
+void CaptureOverlay::StopKeyboardHook() {
+    if (keyboardHookTarget != window_) return;
+    if (keyboardHook) UnhookWindowsHookEx(keyboardHook);
+    keyboardHook = nullptr;
+    keyboardHookTarget = nullptr;
+}
+
+LRESULT CALLBACK CaptureOverlay::KeyboardHookProc(int code, WPARAM wParam, LPARAM lParam) {
+    if (code == HC_ACTION && keyboardHookTarget) {
+        const auto& key = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+        const bool down = (key.flags & LLKHF_UP) == 0;
+        // Alt and Windows combinations belong to the system.
+        if (down && IsOverlayKey(key.vkCode) && !Down(VK_MENU) && !Down(VK_LWIN) && !Down(VK_RWIN)) {
+            PostMessageW(keyboardHookTarget, WM_APP_PASSIVE_KEY, key.vkCode, 0);
+            return 1;
+        }
+    }
+    return CallNextHookEx(nullptr, code, wParam, lParam);
 }
 
 // --- Painting ---------------------------------------------------------------------
@@ -361,7 +488,7 @@ void CaptureOverlay::UpdateTooltips() {
 
 // --- Input ------------------------------------------------------------------------
 
-void CaptureOverlay::OnPointerDown(POINT point, WPARAM keys, bool doubleClick) {
+void CaptureOverlay::OnPointerDown(POINT point, bool doubleClick) {
     if (closing_ || exporting_) return;
     const int button = toolbar_.HitTest(point);
     if (button >= 0) {
@@ -382,7 +509,7 @@ void CaptureOverlay::OnPointerDown(POINT point, WPARAM keys, bool doubleClick) {
             return;
         }
     }
-    session_.PointerDown(p, {(keys & MK_SHIFT) != 0, (keys & MK_CONTROL) != 0}, Tolerance());
+    session_.PointerDown(p, HeldModifiers(), Tolerance());
     if (session_.GestureActive()) {
         canvasCapture_ = true;
         SetCapture(window_);
@@ -390,16 +517,16 @@ void CaptureOverlay::OnPointerDown(POINT point, WPARAM keys, bool doubleClick) {
     AfterChange();
 }
 
-void CaptureOverlay::OnPointerMove(POINT point, WPARAM keys) {
+void CaptureOverlay::OnPointerMove(POINT point) {
     if (canvasCapture_) {
-        session_.PointerMove({static_cast<float>(point.x), static_cast<float>(point.y)}, {(keys & MK_SHIFT) != 0, (keys & MK_CONTROL) != 0});
+        session_.PointerMove({static_cast<float>(point.x), static_cast<float>(point.y)}, HeldModifiers());
         AfterChange();
         return;
     }
     UpdateHot(point);
 }
 
-void CaptureOverlay::OnPointerUp(POINT point, WPARAM keys) {
+void CaptureOverlay::OnPointerUp(POINT point) {
     if (pressedButton_ >= 0) {
         const int button = pressedButton_;
         pressedButton_ = -1;
@@ -411,8 +538,7 @@ void CaptureOverlay::OnPointerUp(POINT point, WPARAM keys) {
     }
     if (!canvasCapture_) return;
     canvasCapture_ = false;
-    const auto release = session_.PointerUp({static_cast<float>(point.x), static_cast<float>(point.y)},
-                                            {(keys & MK_SHIFT) != 0, (keys & MK_CONTROL) != 0});
+    const auto release = session_.PointerUp({static_cast<float>(point.x), static_cast<float>(point.y)}, HeldModifiers());
     ReleaseCapture();
     AfterChange();
     if (release == Session::Release::CopyRequested) Copy();
@@ -451,7 +577,7 @@ HCURSOR CaptureOverlay::CursorAt(POINT point) const {
         case Session::Target::Outside:
             break;
     }
-    return LoadCursorW(nullptr, IDC_ARROW);
+    return LoadCursorW(nullptr, IDC_CROSS);
 }
 
 bool CaptureOverlay::OnKey(UINT key) {
@@ -588,7 +714,9 @@ void CaptureOverlay::ShowGroupMenu(const ToolbarButton& button) {
     }
     POINT anchor{button.rect.left, button.rect.bottom};
     ClientToScreen(window_, &anchor);
+    inMenu_ = true;
     const UINT command = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, anchor.x, anchor.y, window_, nullptr);
+    inMenu_ = false;
     DestroyMenu(menu);
     if (command >= kMenuBase) SetTool(static_cast<Tool>(command - kMenuBase));
 }
@@ -602,7 +730,9 @@ void CaptureOverlay::ShowMoreMenu(const ToolbarButton& button) {
     }
     POINT anchor{button.rect.left, button.rect.bottom};
     ClientToScreen(window_, &anchor);
+    inMenu_ = true;
     const UINT command = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, anchor.x, anchor.y, window_, nullptr);
+    inMenu_ = false;
     DestroyMenu(menu);
     if (command >= kMenuBase && command - kMenuBase < overflow.size()) {
         ToolbarButton chosen = overflow[command - kMenuBase];
@@ -621,6 +751,7 @@ void CaptureOverlay::SyncTextEditor() {
     }
     const Annotation& text = session_.annotations()[editing];
     if (!edit_) {
+        Activate();  // Typing needs the focus
         edit_ = CreateWindowExW(0, L"EDIT", nullptr, WS_CHILD | ES_MULTILINE | ES_AUTOHSCROLL | ES_AUTOVSCROLL | ES_WANTRETURN, 0, 0, 0,
                                 0, window_, nullptr, instance_, nullptr);
         if (!edit_) {
@@ -770,6 +901,7 @@ void CaptureOverlay::SaveAs() {
     session_.FinishTextEdit(true);
     AfterChange();
     exporting_ = true;
+    Activate();
 
     IFileSaveDialog* dialog = nullptr;
     std::filesystem::path path;
@@ -865,6 +997,8 @@ void CaptureOverlay::Close(CaptureResult::Kind kind, const std::filesystem::path
     OffsetRect(&result_.regionOnScreen, snapshot_->bounds().left, snapshot_->bounds().top);
     settings_.styles = session_.styles();
     if (GetCapture() == window_) ReleaseCapture();
+    StopKeyboardHook();
+    GuardHeldKeys();
     ShowWindow(window_, SW_HIDE);
     PostMessageW(host_, WM_APP_CAPTURE_CLOSED, 0, 0);
 }
@@ -900,13 +1034,24 @@ LRESULT CaptureOverlay::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam
             break;
         case WM_LBUTTONDOWN:
         case WM_LBUTTONDBLCLK:
-            OnPointerDown(point, wParam, message == WM_LBUTTONDBLCLK);
+            OnPointerDown(point, message == WM_LBUTTONDBLCLK);
             return 0;
         case WM_MOUSEMOVE:
-            OnPointerMove(point, wParam);
+            OnPointerMove(point);
             return 0;
         case WM_LBUTTONUP:
-            OnPointerUp(point, wParam);
+            OnPointerUp(point);
+            return 0;
+        case WM_MOUSEACTIVATE:
+            if (passive_) return MA_NOACTIVATE;
+            break;
+        case WM_APP_PASSIVE_KEY:
+            if (inMenu_) {
+                // The menu never got the focus either, so close it from here.
+                if (wParam == VK_ESCAPE) EndMenu();
+            } else if (passive_ && !closing_) {
+                OnKey(static_cast<UINT>(wParam));
+            }
             return 0;
         case WM_MOUSELEAVE:
             tracking_ = false;

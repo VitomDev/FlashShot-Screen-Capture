@@ -69,6 +69,12 @@ RECT Session::ClampSelection(RECT rect) const {
     return {rect.left, rect.top, rect.left + w, rect.top + h};
 }
 
+void Session::RestoreSelection() {
+    selection_ = reselecting_ ? startSelection_ : RECT{};
+    hasSelection_ = reselecting_;
+    if (reselecting_) MarkAllDirty();
+}
+
 void Session::SetSelection(const RECT& rect) {
     RECT clamped{std::clamp<LONG>(rect.left, 0, width_), std::clamp<LONG>(rect.top, 0, height_),
                  std::clamp<LONG>(rect.right, 0, width_), std::clamp<LONG>(rect.bottom, 0, height_)};
@@ -238,7 +244,14 @@ void Session::PointerDown(Vec p, Modifiers modifiers, float tolerance) {
     anchor_ = last_ = p;
     startSelection_ = selection_;
 
-    if (!hasSelection_) {
+    const Hit hit = HitTestAt(p, tolerance);
+    if (!hasSelection_ || hit.target == Target::Outside) {
+        // Dragging from the dimmed area picks the region again; the old one
+        // comes back if this turns out to be a plain click.
+        Deselect();
+        reselecting_ = hasSelection_;
+        if (reselecting_) MarkAllDirty();
+        hasSelection_ = false;
         gesture_ = Gesture::NewSelection;
         copyOnRelease_ = modifiers.ctrl;
         selection_ = SelectionRect({Round(p.x), Round(p.y)}, {Round(p.x), Round(p.y)}, {0, 0, width_, height_});
@@ -246,7 +259,6 @@ void Session::PointerDown(Vec p, Modifiers modifiers, float tolerance) {
         return;
     }
 
-    const Hit hit = HitTestAt(p, tolerance);
     switch (hit.target) {
         case Target::AnnotationHandle:
             Begin();
@@ -272,8 +284,6 @@ void Session::PointerDown(Vec p, Modifiers modifiers, float tolerance) {
             gesture_ = Gesture::MoveAnnotation;
             return;
         case Target::Outside:
-            Deselect();
-            return;
         case Target::Inside:
             break;
     }
@@ -385,10 +395,16 @@ Session::Release Session::PointerUp(Vec p, Modifiers modifiers) {
         case Gesture::NewSelection:
             // A click without a drag does not make a region.
             if (!IsUsableSelection(selection_)) {
-                selection_ = {};
+                RestoreSelection();
                 return Release::None;
             }
             hasSelection_ = true;
+            if (reselecting_) {
+                // A new region is a new capture: the old drawings and their history go.
+                state_ = {};
+                undo_.clear();
+                redo_.clear();
+            }
             MarkAllDirty();
             return copyOnRelease_ ? Release::CopyRequested : Release::SelectionMade;
         case Gesture::Draw: {
@@ -421,7 +437,7 @@ bool Session::CancelGesture() {
     if (gesture_ == Gesture::None) return false;
     switch (gesture_) {
         case Gesture::NewSelection:
-            selection_ = {};
+            RestoreSelection();
             break;
         case Gesture::MoveSelection:
         case Gesture::ResizeSelection:

@@ -14,6 +14,7 @@ No editor window to open, no account, no upload: everything happens right on top
 
 - ⌨️ **One shortcut from any app**: Print Screen by default, even where Windows 11 gives it to the Snipping Tool; change it in Settings
 - 🧊 **Frozen screen**: the desktop is captured first, so videos and animations stop while you select
+- 🎮 **Over full-screen games**: the capture opens on top of the game without minimizing it
 - 🖥️ **Every monitor**: selections can cross screens, also with monitors left of or above the main one and different scaling
 - ✂️ **Precise region**: drag in any direction, resize from the corners and edges, move it with the mouse or one pixel at a time with the arrow keys, live size in pixels
 - ✏️ **Annotations that stay editable** until you export: select, move, resize, recolor or delete any of them
@@ -55,6 +56,7 @@ Uninstalling (Settings → Apps) removes FlashShot, its startup entry and its se
 | --- | --- |
 | New capture | Print Screen, the tray icon, or **New capture** in FlashShot's window |
 | Select a region | Drag anywhere; Esc closes the capture |
+| Pick the region again | Drag from the dimmed area outside it; this clears the annotations |
 | Resize / move the region | Drag its corners or edges / drag inside it with the Select tool, or use the arrow keys |
 | Copy as soon as you release | Hold Ctrl while dragging the region |
 | Draw | Pick a tool and drag inside the region |
