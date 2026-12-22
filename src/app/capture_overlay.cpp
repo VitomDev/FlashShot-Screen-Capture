@@ -120,12 +120,13 @@ bool Down(int key) { return GetAsyncKeyState(key) < 0; }
 // app: a held Ctrl+C makes it copy its own selection over the capture, and
 // Ctrl+S makes it save. So the keys held at that moment are swallowed until
 // they are released. This outlives the overlay, hence the globals.
-constexpr UINT kReleaseGuardMilliseconds = 3000;
+constexpr UINT kReleaseGuardMilliseconds = 3000;  // Since the last repeat, when no release arrives
 HHOOK releaseGuardHook = nullptr;
 UINT_PTR releaseGuardTimer = 0;
 bool releaseGuardHeld[256] = {};
 
 void StopReleaseGuard() {
+ULONGLONG releaseGuardRepeat = 0;  // When a held key was last swallowed
     if (releaseGuardHook) UnhookWindowsHookEx(releaseGuardHook);
     if (releaseGuardTimer) KillTimer(nullptr, releaseGuardTimer);
     releaseGuardHook = nullptr;
@@ -136,8 +137,21 @@ void StopReleaseGuard() {
 LRESULT CALLBACK ReleaseGuardProc(int code, WPARAM wParam, LPARAM lParam) {
     if (code == HC_ACTION) {
         const auto& key = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+// Runs when the limit is over, or waits for the rest if keys kept repeating.
+void CALLBACK StopReleaseGuardOnTime(HWND, UINT, UINT_PTR, DWORD) {
+    const ULONGLONG quiet = GetTickCount64() - releaseGuardRepeat;
+    if (quiet >= kReleaseGuardMilliseconds) {
+        StopReleaseGuard();
+    } else {
+        releaseGuardTimer = SetTimer(nullptr, releaseGuardTimer, static_cast<UINT>(kReleaseGuardMilliseconds - quiet), StopReleaseGuardOnTime);
+    }
+}
+
         if (key.vkCode < 256 && releaseGuardHeld[key.vkCode]) {
-            if ((key.flags & LLKHF_UP) == 0) return 1;
+            if ((key.flags & LLKHF_UP) == 0) {
+                releaseGuardRepeat = GetTickCount64();
+                return 1;
+            }
             releaseGuardHeld[key.vkCode] = false;  // Released: the next press is a new one
         }
     }
@@ -153,7 +167,8 @@ void GuardHeldKeys() {
     }
     if (!any) return;
     releaseGuardHook = SetWindowsHookExW(WH_KEYBOARD_LL, ReleaseGuardProc, GetModuleHandleW(nullptr), 0);
-    releaseGuardTimer = SetTimer(nullptr, 0, kReleaseGuardMilliseconds, [](HWND, UINT, UINT_PTR, DWORD) { StopReleaseGuard(); });
+    releaseGuardRepeat = GetTickCount64();
+    releaseGuardTimer = SetTimer(nullptr, 0, kReleaseGuardMilliseconds, StopReleaseGuardOnTime);
 }
 
 Modifiers HeldModifiers() { return {Down(VK_SHIFT), Down(VK_CONTROL)}; }
