@@ -128,6 +128,8 @@ private:
     std::wstring message_;
     bool tracking_ = false;
     bool canvasCapture_ = false;
+    bool ctrlDrag_ = false;  // The drag began with Ctrl held
+    ULONGLONG ctrlSeen_ = 0;  // When Ctrl was last down during it
     int pressedButton_ = -1;
     bool exporting_ = false;
     bool closing_ = false;

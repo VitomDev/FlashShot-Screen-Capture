@@ -23,6 +23,9 @@ constexpr wchar_t kClassName[] = L"FlashShotOverlay";
 constexpr int kDimPercent = 45;
 constexpr UINT_PTR kMessageTimer = 1;
 constexpr UINT_PTR kCancelTimer = 2;
+constexpr UINT_PTR kCtrlTimer = 3;
+// Ctrl let go this long before the mouse button still copies the region.
+constexpr ULONGLONG kCtrlGraceMilliseconds = 300;
 constexpr UINT kCancelMilliseconds = 100;
 constexpr UINT kMessageMilliseconds = 5000;
 constexpr COLORREF kErrorColor = RGB(232, 72, 85);
@@ -123,10 +126,10 @@ bool Down(int key) { return GetAsyncKeyState(key) < 0; }
 constexpr UINT kReleaseGuardMilliseconds = 3000;  // Since the last repeat, when no release arrives
 HHOOK releaseGuardHook = nullptr;
 UINT_PTR releaseGuardTimer = 0;
+ULONGLONG releaseGuardRepeat = 0;  // When a held key was last swallowed
 bool releaseGuardHeld[256] = {};
 
 void StopReleaseGuard() {
-ULONGLONG releaseGuardRepeat = 0;  // When a held key was last swallowed
     if (releaseGuardHook) UnhookWindowsHookEx(releaseGuardHook);
     if (releaseGuardTimer) KillTimer(nullptr, releaseGuardTimer);
     releaseGuardHook = nullptr;
@@ -134,9 +137,6 @@ ULONGLONG releaseGuardRepeat = 0;  // When a held key was last swallowed
     std::fill(std::begin(releaseGuardHeld), std::end(releaseGuardHeld), false);
 }
 
-LRESULT CALLBACK ReleaseGuardProc(int code, WPARAM wParam, LPARAM lParam) {
-    if (code == HC_ACTION) {
-        const auto& key = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
 // Runs when the limit is over, or waits for the rest if keys kept repeating.
 void CALLBACK StopReleaseGuardOnTime(HWND, UINT, UINT_PTR, DWORD) {
     const ULONGLONG quiet = GetTickCount64() - releaseGuardRepeat;
@@ -147,6 +147,9 @@ void CALLBACK StopReleaseGuardOnTime(HWND, UINT, UINT_PTR, DWORD) {
     }
 }
 
+LRESULT CALLBACK ReleaseGuardProc(int code, WPARAM wParam, LPARAM lParam) {
+    if (code == HC_ACTION) {
+        const auto& key = *reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
         if (key.vkCode < 256 && releaseGuardHeld[key.vkCode]) {
             if ((key.flags & LLKHF_UP) == 0) {
                 releaseGuardRepeat = GetTickCount64();
@@ -530,9 +533,14 @@ void CaptureOverlay::OnPointerDown(POINT point, bool doubleClick) {
             return;
         }
     }
-    session_.PointerDown(p, HeldModifiers(), Tolerance());
+    const Modifiers modifiers = HeldModifiers();
+    session_.PointerDown(p, modifiers, Tolerance());
     if (session_.GestureActive()) {
         canvasCapture_ = true;
+        // Sampled during the drag: in passive mode no key message arrives.
+        ctrlDrag_ = modifiers.ctrl;
+        ctrlSeen_ = GetTickCount64();
+        if (ctrlDrag_) SetTimer(window_, kCtrlTimer, USER_TIMER_MINIMUM, nullptr);
         SetCapture(window_);
     }
     AfterChange();
@@ -540,7 +548,9 @@ void CaptureOverlay::OnPointerDown(POINT point, bool doubleClick) {
 
 void CaptureOverlay::OnPointerMove(POINT point) {
     if (canvasCapture_) {
-        session_.PointerMove({static_cast<float>(point.x), static_cast<float>(point.y)}, HeldModifiers());
+        const Modifiers modifiers = HeldModifiers();
+        if (modifiers.ctrl) ctrlSeen_ = GetTickCount64();
+        session_.PointerMove({static_cast<float>(point.x), static_cast<float>(point.y)}, modifiers);
         AfterChange();
         return;
     }
@@ -559,7 +569,10 @@ void CaptureOverlay::OnPointerUp(POINT point) {
     }
     if (!canvasCapture_) return;
     canvasCapture_ = false;
-    const auto release = session_.PointerUp({static_cast<float>(point.x), static_cast<float>(point.y)}, HeldModifiers());
+    Modifiers modifiers = HeldModifiers();
+    // Both let go at once, with Ctrl a moment earlier, is still a copy.
+    if (ctrlDrag_ && GetTickCount64() - ctrlSeen_ <= kCtrlGraceMilliseconds) modifiers.ctrl = true;
+    const auto release = session_.PointerUp({static_cast<float>(point.x), static_cast<float>(point.y)}, modifiers);
     ReleaseCapture();
     AfterChange();
     if (release == Session::Release::CopyRequested) Copy();
@@ -1204,6 +1217,12 @@ LRESULT CaptureOverlay::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam
         case WM_TIMER:
             if (wParam == kCancelTimer) {
                 CancelModal();
+            } else if (wParam == kCtrlTimer) {
+                if (!canvasCapture_) {
+                    KillTimer(window_, kCtrlTimer);
+                } else if (Down(VK_CONTROL)) {
+                    ctrlSeen_ = GetTickCount64();
+                }
             } else if (wParam == kMessageTimer) {
                 KillTimer(window_, kMessageTimer);
                 RECT old = chrome_;
