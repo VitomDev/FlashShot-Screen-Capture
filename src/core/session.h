@@ -145,13 +145,14 @@ private:
 
     int selected_ = -1;
     int editing_ = -1;
+    bool nudging_ = false;  // The last undo step is a run of arrow-key moves
 
     Gesture gesture_ = Gesture::None;
     Vec anchor_{};
     Vec last_{};
     RECT startSelection_{};
+    Vec grab_{};  // From the pointer to the handle or edge being dragged
     int handle_ = -1;
-    bool copyOnRelease_ = false;
     bool reselecting_ = false;  // The NewSelection drag replaces an existing region
 
     Box dirty_{};

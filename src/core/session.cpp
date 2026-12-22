@@ -162,6 +162,7 @@ void Session::Deselect() {
     if (selected_ < 0) return;
     MarkAnnotationDirty(selected_);
     selected_ = -1;
+    nudging_ = false;
     SetLayoutChanged();
 }
 
@@ -177,12 +178,15 @@ bool Session::DeleteSelected() {
 
 bool Session::NudgeSelected(float dx, float dy) {
     if (selected_ < 0 || !Idle()) return false;
-    Begin();
+    // Moves in a row, as a held arrow key makes, share the first one's undo step.
+    const bool merge = nudging_;
+    if (!merge) Begin();
     MarkAnnotationDirty(selected_);
     Translate(state_.annotations[selected_], dx, dy);
     MarkAnnotationDirty(selected_);
     SetLayoutChanged();
-    return CommitIfChanged();
+    nudging_ = merge || CommitIfChanged();
+    return nudging_;
 }
 
 Annotation Session::NewAnnotation(Kind kind, Vec point) const {
@@ -238,7 +242,7 @@ Session::Hit Session::HitTestAt(Vec p, float tolerance) const {
     return {box.Contains(p) ? Target::Inside : Target::Outside};
 }
 
-void Session::PointerDown(Vec p, Modifiers modifiers, float tolerance) {
+void Session::PointerDown(Vec p, Modifiers, float tolerance) {
     if (gesture_ != Gesture::None) return;
     if (editing_ >= 0) FinishTextEdit(true);
     anchor_ = last_ = p;
@@ -253,21 +257,26 @@ void Session::PointerDown(Vec p, Modifiers modifiers, float tolerance) {
         if (reselecting_) MarkAllDirty();
         hasSelection_ = false;
         gesture_ = Gesture::NewSelection;
-        copyOnRelease_ = modifiers.ctrl;
         selection_ = SelectionRect({Round(p.x), Round(p.y)}, {Round(p.x), Round(p.y)}, {0, 0, width_, height_});
         SetLayoutChanged();
         return;
     }
 
     switch (hit.target) {
-        case Target::AnnotationHandle:
+        case Target::AnnotationHandle: {
             Begin();
             gesture_ = Gesture::ResizeAnnotation;
             handle_ = hit.handle;
+            const Vec handle = Handles(state_.annotations[selected_])[static_cast<size_t>(handle_)];
+            grab_ = {handle.x - p.x, handle.y - p.y};
             return;
+        }
         case Target::SelectionHandle:
             gesture_ = Gesture::ResizeSelection;
             handle_ = hit.handle;
+            // Where the grabbed edges are from the pointer; only the axes the handle moves are used.
+            grab_.x = (handle_ >= 2 && handle_ <= 4 ? selection_.right : selection_.left) - p.x;
+            grab_.y = (handle_ >= 4 && handle_ <= 6 ? selection_.bottom : selection_.top) - p.y;
             return;
         case Target::Annotation:
             if (tool_ == Tool::Text) {
@@ -335,7 +344,14 @@ void Session::PointerMove(Vec p, Modifiers modifiers) {
         }
         case Gesture::ResizeSelection: {
             RECT r = startSelection_;
-            const LONG x = std::clamp<LONG>(Round(p.x), 0, width_), y = std::clamp<LONG>(Round(p.y), 0, height_);
+            // The pointer stops at the last pixel, one short of the exclusive
+            // right and bottom edges: at a screen edge the region reaches it.
+            const auto edge = [](float at, float anchor, float grab, int size) {
+                if (at != anchor && at <= 0) return 0L;
+                if (at != anchor && at >= size - 1) return static_cast<LONG>(size);
+                return std::clamp<LONG>(Round(at + grab), 0, size);
+            };
+            const LONG x = edge(p.x, anchor_.x, grab_.x, width_), y = edge(p.y, anchor_.y, grab_.y, height_);
             if (handle_ == 0 || handle_ == 6 || handle_ == 7) r.left = x;
             if (handle_ == 2 || handle_ == 3 || handle_ == 4) r.right = x;
             if (handle_ == 0 || handle_ == 1 || handle_ == 2) r.top = y;
@@ -379,7 +395,7 @@ void Session::PointerMove(Vec p, Modifiers modifiers) {
             // Always from the original shape: once it flips, the handles of the
             // current one no longer match the handle that was grabbed.
             state_.annotations[selected_] = before_.annotations[selected_];
-            MoveHandle(state_.annotations[selected_], static_cast<size_t>(handle_), p, modifiers.shift);
+            MoveHandle(state_.annotations[selected_], static_cast<size_t>(handle_), {p.x + grab_.x, p.y + grab_.y}, modifiers.shift);
             MarkAnnotationDirty(selected_);
             SetLayoutChanged();
             break;
@@ -409,7 +425,7 @@ Session::Release Session::PointerUp(Vec p, Modifiers modifiers) {
                 redo_.clear();
             }
             MarkAllDirty();
-            return copyOnRelease_ ? Release::CopyRequested : Release::SelectionMade;
+            return modifiers.ctrl ? Release::CopyRequested : Release::SelectionMade;
         case Gesture::Draw: {
             const Annotation& drawn = state_.annotations.back();
             bool keep = true;
@@ -504,7 +520,10 @@ void Session::FinishTextEdit(bool keep) {
 
 // --- History ----------------------------------------------------------------------------
 
-void Session::Begin() { before_ = state_; }
+void Session::Begin() {
+    before_ = state_;
+    nudging_ = false;
+}
 
 bool Session::CommitIfChanged() {
     if (state_ == before_) return false;
@@ -522,6 +541,7 @@ bool Session::Undo() {
     state_ = std::move(undo_.back());
     undo_.pop_back();
     selected_ = -1;
+    nudging_ = false;
     SetLayoutChanged();
     return true;
 }
@@ -533,6 +553,7 @@ bool Session::Redo() {
     state_ = std::move(redo_.back());
     redo_.pop_back();
     selected_ = -1;
+    nudging_ = false;
     SetLayoutChanged();
     return true;
 }

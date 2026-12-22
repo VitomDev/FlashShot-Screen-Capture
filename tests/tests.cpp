@@ -392,6 +392,74 @@ TEST(LinesFollowEitherEndPastTheOther) {
     }
 }
 
+TEST(HandlesKeepTheirDistanceToThePointer) {
+    // Grabbed a few pixels off, nothing jumps: not on a click, nor when dragged.
+    for (const Vec off : {Vec{-4, -3}, Vec{4, 3}}) {
+        Session region = SessionWithRegion({100, 100, 600, 500});
+        Drag(region, {600 + off.x, 500 + off.y}, {600 + off.x, 500 + off.y});
+        CHECK(SameRect(region.selection(), {100, 100, 600, 500}));
+        Drag(region, {600 + off.x, 500 + off.y}, {620 + off.x, 510 + off.y});
+        CHECK(SameRect(region.selection(), {100, 100, 620, 510}));
+        Drag(region, {100 + off.x, 300}, {90 + off.x, 320});
+        CHECK(SameRect(region.selection(), {90, 100, 620, 510}));
+
+        Session shape = SessionWithRegion();
+        shape.SetTool(Tool::Rectangle);
+        Drag(shape, {200, 200}, {300, 260});
+        shape.SetTool(Tool::Select);
+        Drag(shape, {250, 200}, {250, 200});
+        Drag(shape, {300 + off.x, 260 + off.y}, {300 + off.x, 260 + off.y});
+        CHECK((shape.annotations()[0].points[1] == Vec{300, 260}));
+        Drag(shape, {300 + off.x, 260 + off.y}, {340 + off.x, 280 + off.y});
+        CHECK((shape.annotations()[0].points[1] == Vec{340, 280}));
+    }
+}
+
+TEST(RegionEdgesReachTheLastPixel) {
+    // The pointer stops at 999, 799 on a 1000 x 800 screen.
+    for (const float off : {-5.0f, 0.0f, 5.0f}) {
+        Session session = SessionWithRegion({100, 100, 600, 500});
+        Drag(session, {600 + off, 500 + off}, {999, 799});
+        CHECK(SameRect(session.selection(), {100, 100, 1000, 800}));
+        Drag(session, {100 + off, 100 + off}, {0, 0});
+        CHECK(SameRect(session.selection(), {0, 0, 1000, 800}));
+    }
+}
+
+TEST(CtrlCountsWhenTheMouseIsReleased) {
+    Session late = NewSession();
+    late.PointerDown({10, 10}, {}, kTolerance);
+    CHECK(late.PointerUp({200, 200}, {false, true}) == Session::Release::CopyRequested);
+    Session early = NewSession();
+    early.PointerDown({10, 10}, {false, true}, kTolerance);
+    CHECK(early.PointerUp({200, 200}, {}) == Session::Release::SelectionMade);
+}
+
+TEST(ArrowKeyMovesInARowAreOneUndoStep) {
+    Session session = SessionWithRegion();
+    session.SetTool(Tool::Censor);
+    Drag(session, {200, 200}, {300, 260});
+    session.SetTool(Tool::Select);
+    Drag(session, {250, 230}, {250, 230});
+    for (int i = 0; i < 30; ++i) CHECK(session.NudgeSelected(1, 0));
+    CHECK(session.annotations()[0].points[0].x == 230);
+    session.SetColor(RGB(1, 2, 3));  // Something else in between starts a new step
+    for (int i = 0; i < 5; ++i) CHECK(session.NudgeSelected(0, 1));
+    CHECK(session.annotations()[0].points[0] == (Vec{230, 205}));
+    CHECK(session.Undo());
+    CHECK(session.annotations()[0].points[0] == (Vec{230, 200}));
+    CHECK(session.Undo());  // The color
+    CHECK(session.Undo());
+    CHECK(session.annotations()[0].points[0] == (Vec{200, 200}));
+    CHECK(session.Redo());
+    CHECK(session.annotations()[0].points[0] == (Vec{230, 200}));
+    // After an undo or redo, moving again is a step of its own.
+    Drag(session, {260, 230}, {260, 230});
+    CHECK(session.NudgeSelected(1, 0));
+    CHECK(session.Undo());
+    CHECK(session.annotations()[0].points[0] == (Vec{230, 200}));
+}
+
 TEST(DraggingFromOutsidePicksTheRegionAgain) {
     Session session = SessionWithRegion();
     session.SetTool(Tool::Rectangle);
