@@ -62,6 +62,7 @@ private:
     BalloonAction balloonAction_ = BalloonAction::None;
     std::wstring shortcutProblem_;
     bool settingsOpen_ = false;
+    bool menuOpen_ = false;
     bool capturePending_ = false;
     bool exiting_ = false;
 

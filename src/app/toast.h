@@ -15,6 +15,8 @@ public:
     bool Create(HINSTANCE instance);
     void Destroy();
     void Show(const RECT& anchor, const std::wstring& text, Kind kind);
+    // At once, without fading. False if it was not showing.
+    bool Hide();
 
 private:
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);

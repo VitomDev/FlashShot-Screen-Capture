@@ -8,6 +8,7 @@
 #include "core/paths.h"
 
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <windowsx.h>
 
 namespace flashshot {
@@ -24,6 +25,13 @@ enum MenuId { kMenuCapture = 1, kMenuOpen, kMenuSettings, kMenuAutostart, kMenuE
 
 // Gives the memory of a capture back to the system once FlashShot is idle again.
 void TrimWorkingSet() { SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1)); }
+
+// Until the screen no longer shows a window that was just hidden: the frame
+// being composed may still have it, the one after that does not.
+void WaitForComposition() {
+    DwmFlush();
+    DwmFlush();
+}
 
 }  // namespace
 
@@ -92,7 +100,9 @@ void TrayApp::ShowTrayMenu(POINT point) {
 
     // Required so the menu closes when clicking elsewhere.
     SetForegroundWindow(window_);
+    menuOpen_ = true;
     const UINT command = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, point.x, point.y, window_, nullptr);
+    menuOpen_ = false;
     DestroyMenu(menu);
     switch (command) {
         case kMenuCapture: RequestCapture(kAfterWindowDelay); break;
@@ -218,6 +228,11 @@ void TrayApp::FinishExit() {
 void TrayApp::RequestCapture(UINT delay) {
     // One capture at a time; repeated shortcuts while one is open are ignored.
     if (overlay_ || capturePending_ || settingsOpen_ || exiting_) return;
+    if (menuOpen_) {
+        // The shortcut was pressed with FlashShot's own menu open.
+        EndMenu();
+        delay = std::max(delay, kAfterWindowDelay);
+    }
     if (home_.IsVisible()) {
         home_.Hide();
         delay = std::max(delay, kAfterWindowDelay);
@@ -233,6 +248,7 @@ void TrayApp::RequestCapture(UINT delay) {
 void TrayApp::BeginCapture() {
     capturePending_ = false;
     if (overlay_ || exiting_) return;
+    if (toast_.Hide()) WaitForComposition();
     previousForeground_ = GetForegroundWindow();
     auto snapshot = ScreenSnapshot::Capture();
     if (!snapshot) {
