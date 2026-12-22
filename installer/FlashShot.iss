@@ -61,8 +61,10 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\FlashShot.exe"
 ; The usual "Launch" checkbox on the last page, checked by default. FlashShot
 ; starts once Finish is clicked.
 Filename: "{app}\FlashShot.exe"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
-; Silent upgrades (Vitool Box) bring back a FlashShot that was running, quietly.
-Filename: "{app}\FlashShot.exe"; Parameters: "--background"; Flags: nowait; Check: WizardSilent and WasRunning
+; A silent first install starts it as well. Silent upgrades (Vitool Box) only
+; bring back a FlashShot that was running, quietly.
+Filename: "{app}\FlashShot.exe"; Flags: nowait; Check: WizardSilent and FreshInstall
+Filename: "{app}\FlashShot.exe"; Parameters: "--background"; Flags: nowait; Check: WizardSilent and not FreshInstall and WasRunning
 
 [Code]
 var
@@ -92,6 +94,11 @@ end;
 function WasRunning: Boolean;
 begin
   Result := FlashShotWasRunning;
+end;
+
+function FreshInstall: Boolean;
+begin
+  Result := not IsUpgrade;
 end;
 
 function InitializeSetup: Boolean;
