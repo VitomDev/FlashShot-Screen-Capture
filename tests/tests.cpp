@@ -425,6 +425,97 @@ TEST(RegionEdgesReachTheLastPixel) {
         CHECK(SameRect(session.selection(), {0, 0, 1000, 800}));
     }
 }
+// Three monitors as they lie in the snapshot, whose origin is the top-left of
+// them all: a 144 dpi one to the left at (-2560, -300), the main one at 96 dpi
+// and a 192 dpi one at (1920, 200).
+struct TestMonitor {
+    RECT bounds;
+    float tolerance;  // How far from an edge it can be grabbed
+};
+constexpr TestMonitor kTestMonitors[] = {{{0, 0, 2560, 1440}, 9}, {{2560, 300, 4480, 1380}, 6}, {{4480, 500, 8320, 2660}, 12}};
+
+Session SessionOnMonitors(RECT region) {
+    Session session = NewSession(8320, 2660);
+    session.SetMonitors({kTestMonitors[0].bounds, kTestMonitors[1].bounds, kTestMonitors[2].bounds});
+    session.SetSelection(region);
+    return session;
+}
+
+TEST(RegionEdgesReachTheBordersOfTheirMonitor) {
+    for (const TestMonitor& monitor : kTestMonitors) {
+        const RECT& m = monitor.bounds;
+        const RECT start{m.left + 200, m.top + 200, m.right - 200, m.bottom - 200};
+        const auto l = static_cast<float>(start.left), t = static_cast<float>(start.top), r = static_cast<float>(start.right), b = static_cast<float>(start.bottom);
+        const auto left = static_cast<float>(m.left), top = static_cast<float>(m.top), right = static_cast<float>(m.right), bottom = static_cast<float>(m.bottom);
+        for (float off = -monitor.tolerance; off < monitor.tolerance; ++off) {
+            const auto dragged = [&](Vec from, Vec to) {
+                Session session = SessionOnMonitors(start);
+                session.PointerDown(from, {}, monitor.tolerance);
+                session.PointerMove({(from.x + to.x) / 2, (from.y + to.y) / 2}, {});
+                session.PointerUp(to, {});
+                return session.selection();
+            };
+            const float x = (l + r) / 2, y = (t + b) / 2;
+            CHECK(SameRect(dragged({x, b + off}, {x, bottom - 1}), {start.left, start.top, start.right, m.bottom}));
+            CHECK(SameRect(dragged({x, t + off}, {x, top}), {start.left, m.top, start.right, start.bottom}));
+            CHECK(SameRect(dragged({r + off, y}, {right - 1, y}), {start.left, start.top, m.right, start.bottom}));
+            CHECK(SameRect(dragged({l + off, y}, {left, y}), {m.left, start.top, start.right, start.bottom}));
+
+            // Every position up to the border and back is reached, none is skipped for good.
+            Session session = SessionOnMonitors(start);
+            session.PointerDown({x, b + off}, {}, monitor.tolerance);
+            std::vector<bool> seen(static_cast<size_t>(m.bottom) + 1);
+            const auto to = [&](float at) {
+                session.PointerMove({x, at}, {});
+                seen[static_cast<size_t>(session.selection().bottom)] = true;
+            };
+            for (float at = b + off; at < bottom; ++at) to(at);
+            for (float at = bottom - 1; at >= b; --at) to(at);
+            for (LONG at = start.bottom; at <= m.bottom; ++at) CHECK(seen[static_cast<size_t>(at)]);
+        }
+    }
+}
+
+TEST(RegionsCanSpanMonitors) {
+    for (const float off : {-5.0f, 0.0f, 5.0f}) {
+        // From the main monitor to the taller one on its right, and to the left one.
+        Session session = SessionOnMonitors({3000, 600, 4000, 1000});
+        session.PointerDown({4000 + off, 1000 + off}, {}, 6);
+        for (float x = 4000 + off; x < 6000; x += 1) session.PointerMove({x, 1000 + off}, {});
+        session.PointerUp({6000, 2659}, {});
+        CHECK(session.selection().right >= 5995 && session.selection().right <= 6005);
+        CHECK(session.selection().bottom == 2660);
+        session.PointerDown({3000 + off, 800}, {}, 6);
+        session.PointerMove({2700, 800}, {});
+        session.PointerUp({0, 800}, {});
+        CHECK(session.selection().left == 0 && session.selection().top == 600);
+    }
+    // One that already spans two is left alone by a click on its edge.
+    Session session = SessionOnMonitors({2000, 600, 4483, 1000});
+    session.PointerDown({4479, 800}, {}, 6);
+    session.PointerMove({4479, 801}, {});
+    session.PointerUp({4479, 800}, {});
+    CHECK(SameRect(session.selection(), {2000, 600, 4483, 1000}));
+}
+
+TEST(ResizingAlwaysLeavesAtLeastOnePixel) {
+    for (const TestMonitor& monitor : kTestMonitors) {
+        const RECT& m = monitor.bounds;
+        const auto x = static_cast<float>(m.left + m.right) / 2, y = static_cast<float>(m.top + m.bottom) / 2;
+        const auto dragged = [&](RECT region, Vec from, Vec to) {
+            Session session = SessionOnMonitors(region);
+            session.PointerDown(from, {}, monitor.tolerance);
+            session.PointerMove({(from.x + to.x) / 2, (from.y + to.y) / 2}, {});
+            session.PointerUp(to, {});
+            return session.selection();
+        };
+        const auto right = static_cast<float>(m.right), bottom = static_cast<float>(m.bottom), left = static_cast<float>(m.left), top = static_cast<float>(m.top);
+        CHECK(SameRect(dragged({m.right - 300, m.top + 100, m.right, m.bottom - 100}, {right - 300, y}, {right - 1, y}), {m.right - 1, m.top + 100, m.right, m.bottom - 100}));
+        CHECK(SameRect(dragged({m.left + 100, m.bottom - 300, m.right - 100, m.bottom}, {x, bottom - 300}, {x, bottom - 1}), {m.left + 100, m.bottom - 1, m.right - 100, m.bottom}));
+        CHECK(SameRect(dragged({m.right - 300, m.bottom - 300, m.right, m.bottom}, {right - 300, bottom - 300}, {right - 1, bottom - 1}), {m.right - 1, m.bottom - 1, m.right, m.bottom}));
+        CHECK(SameRect(dragged({m.left, m.top, m.left + 300, m.top + 300}, {left + 300, top + 300}, {left, top}), {m.left, m.top, m.left + 1, m.top + 1}));
+    }
+}
 
 TEST(CtrlCountsWhenTheMouseIsReleased) {
     Session late = NewSession();

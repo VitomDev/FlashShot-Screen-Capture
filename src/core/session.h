@@ -42,6 +42,8 @@ public:
     using MeasureText = std::function<Vec(const Annotation&)>;
 
     Session(int width, int height, const ToolStyles& styles, MeasureText measure);
+    // Where each monitor is in the snapshot. Without them it is one screen.
+    void SetMonitors(std::vector<RECT> monitors);
 
     // --- Region ---
     bool HasSelection() const { return hasSelection_; }
@@ -124,6 +126,7 @@ private:
     void MarkAllDirty();
     void SetLayoutChanged() { layoutChanged_ = true; }
     RECT ClampSelection(RECT rect) const;
+    const RECT& MonitorUnder(Vec point) const;  // The nearest one when there is none
     void RestoreSelection();  // After a new region was started and given up
     Annotation NewAnnotation(Kind kind, Vec point) const;
     void ApplyStyle(const std::function<void(Annotation&)>& change, const std::function<void(ToolStyle&)>& changeStyle);
@@ -131,6 +134,7 @@ private:
 
     int width_;
     int height_;
+    std::vector<RECT> monitors_;
     MeasureText measure_;
     ToolStyles styles_;
     Tool tool_ = Tool::Select;
@@ -152,6 +156,8 @@ private:
     Vec last_{};
     RECT startSelection_{};
     Vec grab_{};  // From the pointer to the handle or edge being dragged
+    bool movedX_ = false;  // Whether the pointer has left where it grabbed the edge
+    bool movedY_ = false;
     int handle_ = -1;
     bool reselecting_ = false;  // The NewSelection drag replaces an existing region
 

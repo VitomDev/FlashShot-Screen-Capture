@@ -166,7 +166,11 @@ CaptureOverlay::CaptureOverlay(HINSTANCE instance, HWND host, std::unique_ptr<Sc
       snapshot_(std::move(snapshot)),
       monitors_(ListMonitors(snapshot_->bounds())),
       settings_(settings),
-      session_(snapshot_->width(), snapshot_->height(), settings.styles, MeasureTextExtent) {}
+      session_(snapshot_->width(), snapshot_->height(), settings.styles, MeasureTextExtent) {
+    std::vector<RECT> bounds;
+    for (const MonitorArea& monitor : monitors_) bounds.push_back(monitor.bounds);
+    session_.SetMonitors(std::move(bounds));
+}
 
 CaptureOverlay::~CaptureOverlay() {
     StopKeyboardHook();

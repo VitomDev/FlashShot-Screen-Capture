@@ -56,7 +56,18 @@ Tool ToolFor(Kind kind) {
 bool DrawsShapes(Tool tool) { return tool != Tool::Select && tool != Tool::Text && tool != Tool::Number; }
 
 Session::Session(int width, int height, const ToolStyles& styles, MeasureText measure)
-    : width_(width), height_(height), measure_(std::move(measure)), styles_(styles) {}
+    : width_(width), height_(height), monitors_{{0, 0, width, height}}, measure_(std::move(measure)), styles_(styles) {}
+
+void Session::SetMonitors(std::vector<RECT> monitors) {
+    if (!monitors.empty()) monitors_ = std::move(monitors);
+}
+
+const RECT& Session::MonitorUnder(Vec p) const {
+    const auto distance = [&](const RECT& r) {
+        return std::max({r.left - p.x, 0.0f, p.x - (r.right - 1)}) + std::max({r.top - p.y, 0.0f, p.y - (r.bottom - 1)});
+    };
+    return *std::min_element(monitors_.begin(), monitors_.end(), [&](const RECT& a, const RECT& b) { return distance(a) < distance(b); });
+}
 
 // --- Region ----------------------------------------------------------------------
 
@@ -274,6 +285,7 @@ void Session::PointerDown(Vec p, Modifiers, float tolerance) {
         case Target::SelectionHandle:
             gesture_ = Gesture::ResizeSelection;
             handle_ = hit.handle;
+            movedX_ = movedY_ = false;
             // Where the grabbed edges are from the pointer; only the axes the handle moves are used.
             grab_.x = (handle_ >= 2 && handle_ <= 4 ? selection_.right : selection_.left) - p.x;
             grab_.y = (handle_ >= 4 && handle_ <= 6 ? selection_.bottom : selection_.top) - p.y;
@@ -344,22 +356,43 @@ void Session::PointerMove(Vec p, Modifiers modifiers) {
         }
         case Gesture::ResizeSelection: {
             RECT r = startSelection_;
-            // The pointer stops at the last pixel, one short of the exclusive
-            // right and bottom edges: at a screen edge the region reaches it.
-            const auto edge = [](float at, float anchor, float grab, int size) {
-                if (at != anchor && at <= 0) return 0L;
-                if (at != anchor && at >= size - 1) return static_cast<LONG>(size);
-                return std::clamp<LONG>(Round(at + grab), 0, size);
+            const RECT& monitor = MonitorUnder(p);
+            // The pointer stops at the monitor's last pixel, one short of its
+            // exclusive right and bottom edges: there the region reaches them.
+            // From then on the edge goes with the pointer, not with where it
+            // was grabbed, or some positions next to the border would be lost.
+            const auto edge = [](float at, float anchor, bool& moved, float& grab, LONG first, LONG end) -> LONG {
+                moved = moved || at != anchor;
+                if (!moved) return Round(at + grab);
+                if (at <= first) {
+                    grab = 0;
+                    return first;
+                }
+                if (at >= end - 1) {
+                    grab = 1;
+                    return end;
+                }
+                return std::clamp<LONG>(Round(at + grab), first, end);
             };
-            const LONG x = edge(p.x, anchor_.x, grab_.x, width_), y = edge(p.y, anchor_.y, grab_.y, height_);
+            const LONG x = edge(p.x, anchor_.x, movedX_, grab_.x, monitor.left, monitor.right);
+            const LONG y = edge(p.y, anchor_.y, movedY_, grab_.y, monitor.top, monitor.bottom);
             if (handle_ == 0 || handle_ == 6 || handle_ == 7) r.left = x;
             if (handle_ == 2 || handle_ == 3 || handle_ == 4) r.right = x;
             if (handle_ == 0 || handle_ == 1 || handle_ == 2) r.top = y;
             if (handle_ == 4 || handle_ == 5 || handle_ == 6) r.bottom = y;
             // Dragging past the opposite edge flips the region instead of collapsing it.
             selection_ = {std::min(r.left, r.right), std::min(r.top, r.bottom), std::max(r.left, r.right), std::max(r.top, r.bottom)};
-            if (selection_.right == selection_.left) selection_.right = std::min<LONG>(selection_.left + 1, width_);
-            if (selection_.bottom == selection_.top) selection_.bottom = std::min<LONG>(selection_.top + 1, height_);
+            // At least one pixel is left, on this side of the monitor's border.
+            const auto keepOne = [](LONG& first, LONG& last, LONG end) {
+                if (first != last) return;
+                if (last < end) {
+                    ++last;
+                } else {
+                    --first;
+                }
+            };
+            keepOne(selection_.left, selection_.right, monitor.right);
+            keepOne(selection_.top, selection_.bottom, monitor.bottom);
             MarkAllDirty();
             SetLayoutChanged();
             break;
