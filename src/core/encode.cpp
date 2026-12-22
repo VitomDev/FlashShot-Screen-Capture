@@ -27,6 +27,23 @@ struct Com {
 
 constexpr float kJpegQuality = 0.92f;
 
+std::wstring LowerExtension(const std::filesystem::path& path) {
+    std::wstring extension = path.extension().wstring();
+    for (wchar_t& c : extension) c = static_cast<wchar_t>(std::towlower(c));
+    return extension;
+}
+
+// A new file next to `path`, never one that is already there.
+HANDLE CreateTemporary(const std::filesystem::path& path, std::filesystem::path& temporary) {
+    for (int attempt = 1; attempt < 100; ++attempt) {
+        temporary = path;
+        temporary += attempt == 1 ? L".part" : L"." + std::to_wstring(attempt) + L".part";
+        HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file != INVALID_HANDLE_VALUE || GetLastError() != ERROR_FILE_EXISTS) return file;
+    }
+    return INVALID_HANDLE_VALUE;
+}
+
 }  // namespace
 
 std::vector<uint8_t> EncodeImage(const BgraImage& image, ImageFormat format) {
@@ -75,18 +92,17 @@ std::vector<uint8_t> EncodeImage(const BgraImage& image, ImageFormat format) {
     return data;
 }
 
-DWORD SaveImage(const BgraImage& image, const std::filesystem::path& path, ImageFormat format) {
+DWORD SaveImage(const BgraImage& image, const std::filesystem::path& path, ImageFormat format, bool replace) {
     const std::vector<uint8_t> data = EncodeImage(image, format);
     if (data.empty()) return ERROR_INVALID_DATA;
-    std::filesystem::path temporary = path;
-    temporary += L".part";
-    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    std::filesystem::path temporary;
+    HANDLE file = CreateTemporary(path, temporary);
     if (file == INVALID_HANDLE_VALUE) return GetLastError();
     DWORD written = 0;
     const bool ok = WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &written, nullptr) && written == data.size();
     DWORD error = ok ? ERROR_SUCCESS : GetLastError();
     CloseHandle(file);
-    if (ok && !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (ok && !MoveFileExW(temporary.c_str(), path.c_str(), (replace ? MOVEFILE_REPLACE_EXISTING : 0) | MOVEFILE_WRITE_THROUGH)) {
         error = GetLastError();
     }
     if (error != ERROR_SUCCESS) DeleteFileW(temporary.c_str());
@@ -94,9 +110,13 @@ DWORD SaveImage(const BgraImage& image, const std::filesystem::path& path, Image
 }
 
 ImageFormat FormatForPath(const std::filesystem::path& path) {
-    std::wstring extension = path.extension().wstring();
-    for (wchar_t& c : extension) c = static_cast<wchar_t>(std::towlower(c));
+    const std::wstring extension = LowerExtension(path);
     return extension == L".jpg" || extension == L".jpeg" ? ImageFormat::Jpeg : ImageFormat::Png;
+}
+
+std::filesystem::path WithImageExtension(std::filesystem::path path) {
+    if (FormatForPath(path) == ImageFormat::Png && LowerExtension(path) != L".png") path += L".png";
+    return path;
 }
 
 }  // namespace flashshot

@@ -937,7 +937,11 @@ void CaptureOverlay::SaveAs() {
         return;
     }
     BgraImage image = Compose(snapshot_->pixels(), snapshot_->width(), snapshot_->height(), session_.selection(), session_.annotations());
-    const DWORD error = SaveImage(image, path, FormatForPath(path));
+    // The dialog only asked about replacing the name as it was typed.
+    const std::filesystem::path typed = path;
+    path = WithImageExtension(path);
+    if (path != typed) path = UniquePath(path.parent_path(), path.filename().wstring());
+    const DWORD error = path.empty() ? ERROR_FILE_EXISTS : SaveImage(image, path, FormatForPath(path), path == typed);
     Wipe(image.pixels);
     if (error == ERROR_SUCCESS) {
         settings_.saveFolder = path.parent_path().wstring();
@@ -945,7 +949,7 @@ void CaptureOverlay::SaveAs() {
         return;
     }
     exporting_ = false;
-    ShowMessage(L"Couldn't save " + path.filename().wstring() + L": " + ErrorText(error) + L".");
+    ShowMessage(L"Couldn't save " + typed.filename().wstring() + L": " + ErrorText(error) + L".");
 }
 
 void CaptureOverlay::QuickSave() {
@@ -958,14 +962,16 @@ void CaptureOverlay::QuickSave() {
         ShowMessage(L"The folder " + folder.wstring() + L" is not available. Use Save to choose another.");
         return;
     }
-    const std::filesystem::path path = UniquePath(folder, CaptureFileName(LocalNow(), L".png"));
-    if (path.empty()) {
-        ShowMessage(L"Couldn't find a free file name in " + folder.wstring() + L".");
-        return;
-    }
     exporting_ = true;
     BgraImage image = Compose(snapshot_->pixels(), snapshot_->width(), snapshot_->height(), session_.selection(), session_.annotations());
-    const DWORD result = SaveImage(image, path, ImageFormat::Png);
+    std::filesystem::path path;
+    DWORD result = ERROR_ALREADY_EXISTS;
+    // Another app may take the free name in the meantime: look for the next one.
+    for (int attempt = 0; attempt < 10 && result == ERROR_ALREADY_EXISTS; ++attempt) {
+        path = UniquePath(folder, CaptureFileName(LocalNow(), L".png"));
+        if (path.empty()) break;
+        result = SaveImage(image, path, ImageFormat::Png, false);
+    }
     Wipe(image.pixels);
     if (result == ERROR_SUCCESS) {
         settings_.saveFolder = folder.wstring();
@@ -973,6 +979,10 @@ void CaptureOverlay::QuickSave() {
         return;
     }
     exporting_ = false;
+    if (path.empty()) {
+        ShowMessage(L"Couldn't find a free file name in " + folder.wstring() + L".");
+        return;
+    }
     ShowMessage(L"Couldn't save to " + folder.wstring() + L": " + ErrorText(result) + L".");
 }
 

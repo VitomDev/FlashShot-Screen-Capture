@@ -630,6 +630,31 @@ TEST(FailedSaveLeavesNothingBehind) {
     CHECK(!fs::exists(missing));
 }
 
+TEST(OtherExtensionsNeverHoldAPng) {
+    CHECK(WithImageExtension(L"C:\\a\\b.bmp") == L"C:\\a\\b.bmp.png");
+    CHECK(WithImageExtension(L"C:\\a\\b.gif") == L"C:\\a\\b.gif.png");
+    CHECK(WithImageExtension(L"C:\\a\\b") == L"C:\\a\\b.png");
+    CHECK(WithImageExtension(L"C:\\a\\b.PNG") == L"C:\\a\\b.PNG");
+    CHECK(WithImageExtension(L"C:\\a\\b.Jpg") == L"C:\\a\\b.Jpg");
+    CHECK(WithImageExtension(L"C:\\a\\b.jpeg") == L"C:\\a\\b.jpeg");
+}
+
+TEST(SavingKeepsFilesThatAreAlreadyThere) {
+    const BgraImage screen = Pattern(16, 16);
+    const fs::path folder = TemporaryFolder() / L"keep";
+    fs::remove_all(folder);
+    fs::create_directories(folder);
+    const fs::path file = folder / L"a.png", part = folder / L"a.png.part";
+    std::ofstream(file) << "mine";
+    std::ofstream(part) << "also mine";
+    CHECK(SaveImage(screen, file, ImageFormat::Png, false) == ERROR_ALREADY_EXISTS);
+    CHECK(fs::file_size(file) == 4);
+    CHECK(SaveImage(screen, file, ImageFormat::Png) == ERROR_SUCCESS);
+    CHECK(DecodeFile(file));
+    CHECK(fs::file_size(part) == 9);
+    CHECK(std::distance(fs::directory_iterator(folder), {}) == 2);  // No temporary file is left
+}
+
 TEST(QuickSaveNamesNeverOverwrite) {
     std::tm time{};
     time.tm_year = 126;
