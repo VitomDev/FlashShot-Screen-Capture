@@ -13,7 +13,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
     // One instance per user session. A second launch only tells the running
     // one, which shows its window.
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\FlashShotScreenCapture.SingleInstance");
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    const DWORD mutexError = GetLastError();
+    // Access denied: the running one was started as administrator.
+    if (mutexError == ERROR_ALREADY_EXISTS || (!mutex && mutexError == ERROR_ACCESS_DENIED)) {
         if (HWND running = FindWindowW(flashshot::kTrayWindowClass, nullptr); running && !startedAtSignIn) {
             // Let the running copy bring its window to the front.
             DWORD process = 0;
