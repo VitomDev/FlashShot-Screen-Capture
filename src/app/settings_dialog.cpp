@@ -393,9 +393,13 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lPa
 
 }  // namespace
 
+void FocusSettingsDialog() {
+    if (openWindow) SetForegroundWindow(GetLastActivePopup(openWindow));
+}
+
 void ShowSettingsDialog(HINSTANCE instance, HWND owner, const Settings& current, const ApplySettings& apply) {
     if (openWindow) {
-        SetForegroundWindow(openWindow);
+        FocusSettingsDialog();
         return;
     }
     static const ATOM windowClass = [instance] {

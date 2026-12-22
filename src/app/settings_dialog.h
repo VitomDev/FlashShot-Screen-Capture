@@ -16,5 +16,7 @@ using ApplySettings = std::function<bool(const Settings& settings, bool autostar
 
 // The small Settings window. Modal; a second request focuses the open one.
 void ShowSettingsDialog(HINSTANCE instance, HWND owner, const Settings& current, const ApplySettings& apply);
+// Brings the open Settings window, or the dialog on top of it, to the front.
+void FocusSettingsDialog();
 
 }  // namespace flashshot

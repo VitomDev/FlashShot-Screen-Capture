@@ -170,7 +170,11 @@ bool TrayApp::ApplySettings(const Settings& settings, bool autostart, std::wstri
 }
 
 void TrayApp::OpenSettings() {
-    if (overlay_ || settingsOpen_) return;
+    if (settingsOpen_) {
+        FocusSettingsDialog();
+        return;
+    }
+    if (overlay_) return;
     settingsOpen_ = true;
     PauseShortcut();
     ShowSettingsDialog(instance_, nullptr, settings_,
