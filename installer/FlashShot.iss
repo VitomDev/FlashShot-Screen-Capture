@@ -59,13 +59,15 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\FlashShot.exe"
 
 [Run]
 ; The usual "Launch" checkbox on the last page, checked by default. FlashShot
-; starts once Finish is clicked; silent upgrades start it as well.
+; starts once Finish is clicked.
 Filename: "{app}\FlashShot.exe"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\FlashShot.exe"; Flags: nowait; Check: WizardSilent
+; Silent upgrades (Vitool Box) bring back a FlashShot that was running, quietly.
+Filename: "{app}\FlashShot.exe"; Parameters: "--background"; Flags: nowait; Check: WizardSilent and WasRunning
 
 [Code]
 var
   IsUpgrade: Boolean;
+  FlashShotWasRunning: Boolean;
 
 // FlashShot closes cleanly (tray icon, shortcuts) when its window gets WM_CLOSE.
 procedure CloseRunningFlashShot;
@@ -75,6 +77,7 @@ var
 begin
   Window := FindWindowByClassName('FlashShotScreenCaptureTray');
   if Window = 0 then Exit;
+  FlashShotWasRunning := True;
   PostMessage(Window, 16 { WM_CLOSE }, 0, 0);
   Attempts := 0;
   while (FindWindowByClassName('FlashShotScreenCaptureTray') <> 0) and (Attempts < 50) do
@@ -86,9 +89,15 @@ begin
   Sleep(300);
 end;
 
+function WasRunning: Boolean;
+begin
+  Result := FlashShotWasRunning;
+end;
+
 function InitializeSetup: Boolean;
 begin
-  IsUpgrade := RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#SetupSetting("AppId")}_is1');
+  // AppId starts with an escaped brace, which ExpandConstant turns back into one.
+  IsUpgrade := RegKeyExists(HKCU, ExpandConstant('Software\Microsoft\Windows\CurrentVersion\Uninstall\{#SetupSetting("AppId")}_is1'));
   Result := True;
 end;
 
