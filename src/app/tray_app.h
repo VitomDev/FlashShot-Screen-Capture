@@ -47,6 +47,7 @@ private:
     void OpenSettings();
     void ToggleAutostart();
     void Exit();
+    void FinishExit();
 
     // `delay` lets a menu or window fade out before the screen is frozen.
     void RequestCapture(UINT delay);

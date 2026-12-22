@@ -23,6 +23,7 @@ struct CaptureResult {
     Kind kind = Kind::Canceled;
     RECT regionOnScreen{};
     std::filesystem::path file;
+    std::wstring problem;  // DisplayChanged: why the capture could not be saved either
 };
 
 // One capture session on screen: a borderless topmost window over every
@@ -38,8 +39,27 @@ public:
 
     bool Show();
     const CaptureResult& result() const { return result_; }
+    // Ends the capture because FlashShot exits. False while a dialog or menu
+    // of the overlay is still closing: delete it on WM_APP_CAPTURE_CLOSED.
+    bool CloseForExit();
 
 private:
+    // Around every dialog and menu of the overlay. They run their own message
+    // loop, so the overlay can be told to close with its code still on the
+    // stack; the host only hears about it once the last of them is gone.
+    class ModalScope {
+    public:
+        explicit ModalScope(CaptureOverlay& overlay) : overlay_(overlay) { ++overlay_.modal_; }
+        ~ModalScope() {
+            if (--overlay_.modal_ == 0 && overlay_.closing_) overlay_.NotifyClosed();
+        }
+        ModalScope(const ModalScope&) = delete;
+        ModalScope& operator=(const ModalScope&) = delete;
+
+    private:
+        CaptureOverlay& overlay_;
+    };
+
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK EditProc(HWND edit, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR data);
     LRESULT HandleMessage(UINT message, WPARAM wParam, LPARAM lParam);
@@ -63,6 +83,7 @@ private:
     void Execute(const ToolbarButton& button);
     void ShowGroupMenu(const ToolbarButton& button);
     void ShowMoreMenu(const ToolbarButton& button);
+    UINT TrackMenu(HMENU menu, POINT anchor);
     void SetTool(Tool tool);
     void UpdateTooltips();
 
@@ -75,9 +96,13 @@ private:
     // Output
     void Copy();
     void SaveAs();
+    std::filesystem::path AskSavePath();  // Empty when canceled
     void QuickSave();
     void ShowMessage(const std::wstring& text);
     void Close(CaptureResult::Kind kind, const std::filesystem::path& file = {});
+    void NotifyClosed();
+    // Asks the open menu or dialog, and any question on top of it, to go away.
+    void CancelModal();
 
     // Over a full-screen app the overlay stays passive: it never takes the
     // focus, so a game is not minimized, and its keys come from a keyboard hook.
@@ -108,6 +133,9 @@ private:
     bool closing_ = false;
     bool passive_ = false;
     bool inMenu_ = false;
+    int modal_ = 0;  // Dialogs and menus on the stack
+    bool saving_ = false;  // The Save dialog is open
+    bool displayChanged_ = false;  // Close once the Save dialog is done
     CaptureResult result_;
     size_t tooltipCount_ = 0;
 

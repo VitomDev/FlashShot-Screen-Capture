@@ -22,6 +22,8 @@ namespace {
 constexpr wchar_t kClassName[] = L"FlashShotOverlay";
 constexpr int kDimPercent = 45;
 constexpr UINT_PTR kMessageTimer = 1;
+constexpr UINT_PTR kCancelTimer = 2;
+constexpr UINT kCancelMilliseconds = 100;
 constexpr UINT kMessageMilliseconds = 5000;
 constexpr COLORREF kErrorColor = RGB(232, 72, 85);
 
@@ -700,8 +702,17 @@ void CaptureOverlay::Execute(const ToolbarButton& button) {
             session_.DeleteSelected();
             break;
     }
+    if (closing_) return;
     AfterChange();
     if (edit_) SetFocus(edit_);
+}
+
+UINT CaptureOverlay::TrackMenu(HMENU menu, POINT anchor) {
+    ModalScope modal(*this);
+    inMenu_ = true;
+    const UINT command = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, anchor.x, anchor.y, window_, nullptr);
+    inMenu_ = false;
+    return command;
 }
 
 void CaptureOverlay::ShowGroupMenu(const ToolbarButton& button) {
@@ -714,10 +725,9 @@ void CaptureOverlay::ShowGroupMenu(const ToolbarButton& button) {
     }
     POINT anchor{button.rect.left, button.rect.bottom};
     ClientToScreen(window_, &anchor);
-    inMenu_ = true;
-    const UINT command = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, anchor.x, anchor.y, window_, nullptr);
-    inMenu_ = false;
+    const UINT command = TrackMenu(menu, anchor);
     DestroyMenu(menu);
+    if (closing_) return;
     if (command >= kMenuBase) SetTool(static_cast<Tool>(command - kMenuBase));
 }
 
@@ -730,10 +740,9 @@ void CaptureOverlay::ShowMoreMenu(const ToolbarButton& button) {
     }
     POINT anchor{button.rect.left, button.rect.bottom};
     ClientToScreen(window_, &anchor);
-    inMenu_ = true;
-    const UINT command = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY, anchor.x, anchor.y, window_, nullptr);
-    inMenu_ = false;
+    const UINT command = TrackMenu(menu, anchor);
     DestroyMenu(menu);
+    if (closing_) return;
     if (command >= kMenuBase && command - kMenuBase < overflow.size()) {
         ToolbarButton chosen = overflow[command - kMenuBase];
         chosen.active = false;  // Groups pick their tool rather than opening a menu
@@ -901,8 +910,44 @@ void CaptureOverlay::SaveAs() {
     session_.FinishTextEdit(true);
     AfterChange();
     exporting_ = true;
-    Activate();
+    std::filesystem::path path = AskSavePath();
+    if (closing_) return;  // FlashShot is exiting
+    if (!displayChanged_) {
+        SetForegroundWindow(window_);
+        SetFocus(window_);
+    }
+    if (path.empty()) {
+        // Canceled: back to editing, nothing lost.
+        exporting_ = false;
+        if (displayChanged_) Close(CaptureResult::Kind::DisplayChanged);
+        return;
+    }
+    BgraImage image = Compose(snapshot_->pixels(), snapshot_->width(), snapshot_->height(), session_.selection(), session_.annotations());
+    // The dialog only asked about replacing the name as it was typed.
+    const std::filesystem::path typed = path;
+    path = WithImageExtension(path);
+    if (path != typed) path = UniquePath(path.parent_path(), path.filename().wstring());
+    const DWORD error = path.empty() ? ERROR_FILE_EXISTS : SaveImage(image, path, FormatForPath(path), path == typed);
+    Wipe(image.pixels);
+    if (error == ERROR_SUCCESS) {
+        settings_.saveFolder = path.parent_path().wstring();
+        Close(CaptureResult::Kind::Saved, path);
+        return;
+    }
+    exporting_ = false;
+    const std::wstring problem = L"Couldn't save " + typed.filename().wstring() + L": " + ErrorText(error) + L".";
+    if (displayChanged_) {
+        result_.problem = problem;
+        Close(CaptureResult::Kind::DisplayChanged);
+        return;
+    }
+    ShowMessage(problem);
+}
 
+std::filesystem::path CaptureOverlay::AskSavePath() {
+    ModalScope modal(*this);
+    saving_ = true;
+    Activate();
     IFileSaveDialog* dialog = nullptr;
     std::filesystem::path path;
     if (SUCCEEDED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
@@ -929,27 +974,8 @@ void CaptureOverlay::SaveAs() {
         }
         dialog->Release();
     }
-    SetForegroundWindow(window_);
-    SetFocus(window_);
-    if (path.empty()) {
-        // Canceled: back to editing, nothing lost.
-        exporting_ = false;
-        return;
-    }
-    BgraImage image = Compose(snapshot_->pixels(), snapshot_->width(), snapshot_->height(), session_.selection(), session_.annotations());
-    // The dialog only asked about replacing the name as it was typed.
-    const std::filesystem::path typed = path;
-    path = WithImageExtension(path);
-    if (path != typed) path = UniquePath(path.parent_path(), path.filename().wstring());
-    const DWORD error = path.empty() ? ERROR_FILE_EXISTS : SaveImage(image, path, FormatForPath(path), path == typed);
-    Wipe(image.pixels);
-    if (error == ERROR_SUCCESS) {
-        settings_.saveFolder = path.parent_path().wstring();
-        Close(CaptureResult::Kind::Saved, path);
-        return;
-    }
-    exporting_ = false;
-    ShowMessage(L"Couldn't save " + typed.filename().wstring() + L": " + ErrorText(error) + L".");
+    saving_ = false;
+    return path;
 }
 
 void CaptureOverlay::QuickSave() {
@@ -998,6 +1024,13 @@ void CaptureOverlay::ShowMessage(const std::wstring& text) {
 
 void CaptureOverlay::Close(CaptureResult::Kind kind, const std::filesystem::path& file) {
     if (closing_) return;
+    if (kind == CaptureResult::Kind::DisplayChanged && saving_) {
+        // The Save dialog stays, so the annotations can still be saved; the
+        // frozen screen goes, and the capture ends with the dialog.
+        displayChanged_ = true;
+        ShowWindow(window_, SW_HIDE);
+        return;
+    }
     closing_ = true;
     if (session_.editingText() >= 0) session_.FinishTextEdit(kind != CaptureResult::Kind::Canceled);
     DestroyTextEditor();
@@ -1010,7 +1043,40 @@ void CaptureOverlay::Close(CaptureResult::Kind kind, const std::filesystem::path
     StopKeyboardHook();
     GuardHeldKeys();
     ShowWindow(window_, SW_HIDE);
+    if (modal_ == 0) {
+        NotifyClosed();
+        return;
+    }
+    // Repeated until they are gone: a question on top of the dialog goes first.
+    CancelModal();
+    SetTimer(window_, kCancelTimer, kCancelMilliseconds, nullptr);
+}
+
+void CaptureOverlay::NotifyClosed() {
+    KillTimer(window_, kCancelTimer);
     PostMessageW(host_, WM_APP_CAPTURE_CLOSED, 0, 0);
+}
+
+bool CaptureOverlay::CloseForExit() {
+    Close(CaptureResult::Kind::Canceled);
+    return modal_ == 0;
+}
+
+void CaptureOverlay::CancelModal() {
+    EndMenu();  // Also a context menu inside the Save dialog
+    if (!saving_) return;
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND window, LPARAM overlay) -> BOOL {
+        HWND owner = GetWindow(window, GW_OWNER);
+        if (!owner || !IsWindowVisible(window)) return TRUE;
+        const bool saveDialog = owner == reinterpret_cast<HWND>(overlay);
+        wchar_t name[16]{};
+        GetClassNameW(window, name, 16);
+        if (wcscmp(name, L"#32770") != 0) return TRUE;
+        PostMessageW(window, WM_COMMAND, IDCANCEL, 0);
+        // "Replace the file?" only has Yes and No.
+        if (!saveDialog) PostMessageW(window, TDM_CLICK_BUTTON, IDNO, 0);
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(window_));
 }
 
 // --- Window procedure ------------------------------------------------------------------------
@@ -1117,7 +1183,9 @@ LRESULT CaptureOverlay::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam
             }
             break;
         case WM_TIMER:
-            if (wParam == kMessageTimer) {
+            if (wParam == kCancelTimer) {
+                CancelModal();
+            } else if (wParam == kMessageTimer) {
                 KillTimer(window_, kMessageTimer);
                 RECT old = chrome_;
                 message_.clear();

@@ -189,6 +189,16 @@ void TrayApp::ToggleAutostart() {
 void TrayApp::Exit() {
     exiting_ = true;
     KillTimer(window_, kCaptureTimer);
+    if (overlay_ && !overlay_->CloseForExit()) {
+        // A menu or the Save dialog is on the stack: FinishCapture goes on
+        // once it is gone. Saved now, in case Windows is shutting down.
+        settings_.Save();
+        return;
+    }
+    FinishExit();
+}
+
+void TrayApp::FinishExit() {
     overlay_.reset();
     toast_.Destroy();
     home_.Destroy();
@@ -235,6 +245,10 @@ void TrayApp::BeginCapture() {
 
 void TrayApp::FinishCapture() {
     if (!overlay_) return;
+    if (exiting_) {
+        FinishExit();
+        return;
+    }
     const CaptureResult result = overlay_->result();
     overlay_.reset();
     settings_.Save();
@@ -249,7 +263,8 @@ void TrayApp::FinishCapture() {
             toast_.Show(result.regionOnScreen, L"Saved as " + result.file.filename().wstring(), Toast::Kind::Success);
             break;
         case CaptureResult::Kind::DisplayChanged:
-            Notify(L"The displays changed, so the capture was closed. Start a new one whenever you like.");
+            Notify((result.problem.empty() ? L"" : result.problem + L" ") +
+                   L"The displays changed, so the capture was closed. Start a new one whenever you like.");
             break;
         case CaptureResult::Kind::Canceled:
             break;
