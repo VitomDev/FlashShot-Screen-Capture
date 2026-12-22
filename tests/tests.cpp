@@ -336,6 +336,62 @@ TEST(EndpointsOfArrowsCanBeEdited) {
     CHECK(session.annotations()[0].points[1] == (Vec{350, 260}));
 }
 
+TEST(ShapesFlipWhenAHandleCrossesTheOppositeSide) {
+    const Box original{200, 200, 300, 260};
+    for (const Tool tool : {Tool::Rectangle, Tool::Ellipse, Tool::Censor}) {
+        for (int handle = 0; handle < 8; ++handle) {
+            for (const bool shift : {false, true}) {
+                Session session = SessionWithRegion();
+                session.SetTool(tool);
+                Drag(session, {original.left, original.top}, {original.right, original.bottom});
+                session.SetTool(Tool::Select);
+                Drag(session, {250, 200}, {250, 200});  // Select it by its top edge
+                CHECK(session.selected() == 0);
+                // Across the whole shape in many small steps, as a mouse does.
+                const Vec from = Handles(session.annotations()[0])[handle];
+                const Vec to{from.x == 200 ? 400.0f : from.x == 300 ? 120.0f : from.x, from.y == 200 ? 380.0f : from.y == 260 ? 130.0f : from.y};
+                session.PointerDown(from, {shift, false}, kTolerance);
+                for (int step = 1; step <= 40; ++step) {
+                    session.PointerMove({from.x + (to.x - from.x) * step / 40, from.y + (to.y - from.y) * step / 40}, {shift, false});
+                }
+                session.PointerUp(to, {shift, false});
+
+                Box expected = original;
+                if (handle % 2 == 0) {
+                    const Vec opposite{from.x == 200 ? 300.0f : 200.0f, from.y == 200 ? 260.0f : 200.0f};
+                    expected = Box::Spanning(opposite, shift ? SnapSquare(opposite, to) : to);
+                } else if (from.x == 250) {
+                    expected = Box::Spanning({200, from.y == 200 ? 260.0f : 200.0f}, {300, to.y});
+                } else {
+                    expected = Box::Spanning({from.x == 200 ? 300.0f : 200.0f, 200}, {to.x, 260});
+                }
+                const Annotation& shape = session.annotations()[0];
+                const Box box = Box::Spanning(shape.points[0], shape.points[1]);
+                CHECK(box.left == expected.left && box.top == expected.top && box.right == expected.right && box.bottom == expected.bottom);
+                CHECK(session.Undo());  // One gesture, one step
+                CHECK(session.annotations().size() == 1);
+            }
+        }
+    }
+}
+
+TEST(LinesFollowEitherEndPastTheOther) {
+    for (const Tool tool : {Tool::Arrow, Tool::Line}) {
+        for (int end = 0; end < 2; ++end) {
+            Session session = SessionWithRegion();
+            session.SetTool(tool);
+            Drag(session, {200, 200}, {300, 300});
+            session.SetTool(Tool::Select);
+            Drag(session, {250, 250}, {250, 250});
+            const Vec from = session.annotations()[0].points[end], fixed = session.annotations()[0].points[1 - end];
+            const Vec to{fixed.x + (fixed.x - from.x) / 2, fixed.y + (fixed.y - from.y) / 2};
+            Drag(session, from, to);
+            CHECK(session.annotations()[0].points[end] == to);
+            CHECK(session.annotations()[0].points[1 - end] == fixed);
+        }
+    }
+}
+
 TEST(DraggingFromOutsidePicksTheRegionAgain) {
     Session session = SessionWithRegion();
     session.SetTool(Tool::Rectangle);

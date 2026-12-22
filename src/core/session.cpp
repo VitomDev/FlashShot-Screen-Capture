@@ -376,6 +376,9 @@ void Session::PointerMove(Vec p, Modifiers modifiers) {
             break;
         case Gesture::ResizeAnnotation:
             MarkAnnotationDirty(selected_);
+            // Always from the original shape: once it flips, the handles of the
+            // current one no longer match the handle that was grabbed.
+            state_.annotations[selected_] = before_.annotations[selected_];
             MoveHandle(state_.annotations[selected_], static_cast<size_t>(handle_), p, modifiers.shift);
             MarkAnnotationDirty(selected_);
             SetLayoutChanged();
